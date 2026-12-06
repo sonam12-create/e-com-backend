@@ -8,6 +8,12 @@ export const createOrderBody = z.strictObject({
   addressId: z.uuid().optional(),
 });
 
+/** Client-chosen retry key for POST /orders, e.g. a UUID. */
+export const IDEMPOTENCY_HEADER = 'Idempotency-Key';
+export const idempotencyKey = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]{8,128}$/, 'must be 8-128 characters of A-Z, a-z, 0-9, _ or -');
+
 export const listOrdersQuery = paginationQuery.extend({
   status: z.enum(ORDER_STATUSES).optional(),
 });

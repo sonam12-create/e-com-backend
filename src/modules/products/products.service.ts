@@ -1,5 +1,7 @@
 import type { Product } from '../../entities/index.js';
 import { AppError } from '../../shared/app-error.js';
+import type { CacheService } from '../../shared/cache/cache.service.js';
+import { CacheNamespace, cacheKeys, invalidateProducts } from '../../shared/cache/cache-keys.js';
 import { RoleName } from '../../shared/constants.js';
 import { paginate, type Paginated } from '../../shared/pagination.js';
 import type { AuthUser } from '../../shared/types.js';
@@ -34,33 +36,43 @@ export const toProductDto = (p: Product): ProductDto => ({
   updatedAt: p.updatedAt.toISOString(),
 });
 
-const canManage = (actor: AuthUser | undefined, product: Product): boolean =>
+const canManage = (actor: AuthUser | undefined, product: { sellerId: string }): boolean =>
   !!actor && (actor.roles.includes(RoleName.ADMIN) || product.sellerId === actor.id);
 
 export class ProductsService {
   constructor(
     private readonly products: ProductsRepository,
     private readonly categories: CategoriesRepository,
+    private readonly cache: CacheService,
   ) {}
 
+  /** Cached per query; any product write bumps the namespace version, retiring every list. */
   async list(query: ListProductsQuery): Promise<Paginated<ProductDto>> {
-    const [rows, total] = await this.products.listActive(query);
-    return paginate(rows.map(toProductDto), total, query);
+    const version = await this.cache.version(CacheNamespace.PRODUCTS);
+    return this.cache.wrap(cacheKeys.productList(version, query), async () => {
+      const [rows, total] = await this.products.listActive(query);
+      return paginate(rows.map(toProductDto), total, query);
+    });
   }
 
   /** Inactive products are visible only to their seller and admins (404 for everyone else). */
   async get(actor: AuthUser | undefined, id: string): Promise<ProductDto> {
-    const product = await this.products.findById(id);
+    const product = await this.cache.wrap(cacheKeys.product(id), async () => {
+      const row = await this.products.findById(id);
+      return row ? toProductDto(row) : null;
+    });
     if (!product || (!product.isActive && !canManage(actor, product))) {
       throw AppError.notFound('Product not found');
     }
-    return toProductDto(product);
+    return product;
   }
 
   /** Seller only (route). The seller is always the caller, never taken from the body. */
   async create(actor: AuthUser, body: CreateProductBody): Promise<ProductDto> {
     await this.assertCategoryExists(body.categoryId);
-    return toProductDto(await this.products.create(actor.id, body));
+    const product = toProductDto(await this.products.create(actor.id, body));
+    await this.cache.bumpVersion(CacheNamespace.PRODUCTS);
+    return product;
   }
 
   /** Owner seller or admin. */
@@ -68,6 +80,7 @@ export class ProductsService {
     await this.findManageableOrThrow(actor, id);
     if (body.categoryId) await this.assertCategoryExists(body.categoryId);
     await this.products.update(id, body);
+    await invalidateProducts(this.cache, [id]);
     return toProductDto((await this.products.findById(id))!);
   }
 
@@ -75,6 +88,7 @@ export class ProductsService {
   async remove(actor: AuthUser, id: string): Promise<void> {
     await this.findManageableOrThrow(actor, id);
     await this.products.softDelete(id);
+    await invalidateProducts(this.cache, [id]);
   }
 
   private async findManageableOrThrow(actor: AuthUser, id: string): Promise<Product> {

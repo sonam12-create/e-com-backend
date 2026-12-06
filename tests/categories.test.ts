@@ -3,7 +3,7 @@ import type { Express } from 'express';
 import type { DataSource } from 'typeorm';
 import { createApp } from '../src/app.js';
 import { RoleName } from '../src/shared/constants.js';
-import { setupTestDb, teardownTestDb, truncateAll } from './helpers/db.js';
+import { setupTestDb, teardownTestDb, truncateAll, testRedis } from './helpers/db.js';
 import { factory, UNKNOWN_ID } from './helpers/factory.js';
 
 describe('categories', () => {
@@ -13,7 +13,7 @@ describe('categories', () => {
 
   beforeAll(async () => {
     ds = await setupTestDb();
-    app = createApp({ dataSource: ds });
+    app = createApp({ dataSource: ds, redis: await testRedis() });
     make = factory(ds);
   });
   beforeEach(truncateAll);

@@ -4,7 +4,7 @@ import type { Express } from 'express';
 import type { DataSource } from 'typeorm';
 import { createApp } from '../src/app.js';
 import { RefreshToken, User } from '../src/entities/index.js';
-import { setupTestDb, teardownTestDb, truncateAll } from './helpers/db.js';
+import { setupTestDb, teardownTestDb, truncateAll, testRedis } from './helpers/db.js';
 import { asCookie, rawRefreshCookie, refreshCookieFrom } from './helpers/auth.js';
 
 const PASSWORD = 'correct-horse-battery';
@@ -15,7 +15,7 @@ describe('auth', () => {
 
   beforeAll(async () => {
     ds = await setupTestDb();
-    app = createApp({ dataSource: ds });
+    app = createApp({ dataSource: ds, redis: await testRedis() });
   });
 
   beforeEach(truncateAll);

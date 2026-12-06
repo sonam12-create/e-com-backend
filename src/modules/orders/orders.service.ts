@@ -1,5 +1,9 @@
+import { createHash } from 'node:crypto';
 import type { Address, Order, ShippingAddress } from '../../entities/index.js';
 import { AppError } from '../../shared/app-error.js';
+import type { CacheService } from '../../shared/cache/cache.service.js';
+import { invalidateProducts } from '../../shared/cache/cache-keys.js';
+import type { IdempotencyStore } from '../../shared/idempotency/idempotency.store.js';
 import { OrderStatus, RoleName } from '../../shared/constants.js';
 import { paginate, type Paginated } from '../../shared/pagination.js';
 import type { AuthUser } from '../../shared/types.js';
@@ -33,15 +37,72 @@ const snapshot = (a: Address): ShippingAddress => ({
   countryCode: a.countryCode,
 });
 
+export interface CheckoutOutcome {
+  order: OrderDto;
+  /** True when this is the stored response of an earlier request with the same key. */
+  replayed: boolean;
+}
+
 export class OrdersService {
   constructor(
     private readonly orders: OrdersRepository,
     private readonly carts: CartRepository,
     private readonly addresses: AddressesRepository,
+    private readonly cache: CacheService,
+    private readonly idempotency: IdempotencyStore,
   ) {}
 
-  /** Customer checkout from their own cart. Prices and total are computed server-side. */
-  async checkout(actor: AuthUser, body: CreateOrderBody): Promise<OrderDto> {
+  /**
+   * Customer checkout. With an Idempotency-Key, a retry (same user, key and body) gets the
+   * original order back instead of placing a second one; a failed attempt frees the key.
+   */
+  async checkout(
+    actor: AuthUser,
+    body: CreateOrderBody,
+    idempotencyKey?: string,
+  ): Promise<CheckoutOutcome> {
+    if (!idempotencyKey) return { order: await this.placeOrder(actor, body), replayed: false };
+
+    const key = `orders:${actor.id}:${idempotencyKey}`;
+    const fingerprint = createHash('sha256').update(JSON.stringify(body)).digest('hex');
+    let existing;
+    try {
+      existing = await this.idempotency.begin<OrderDto>(key, fingerprint);
+    } catch {
+      // Without the store we cannot promise "at most once", so refuse rather than risk it.
+      throw new AppError(503, 'IDEMPOTENCY_UNAVAILABLE', 'Please retry shortly');
+    }
+
+    if (existing) {
+      if (existing.fingerprint !== fingerprint) {
+        throw new AppError(
+          422,
+          'IDEMPOTENCY_KEY_REUSED',
+          'This Idempotency-Key was used with a different request body',
+        );
+      }
+      if (existing.state === 'pending') {
+        throw new AppError(
+          409,
+          'IDEMPOTENCY_IN_PROGRESS',
+          'A request with this Idempotency-Key is still being processed',
+        );
+      }
+      return { order: existing.response, replayed: true };
+    }
+
+    try {
+      const order = await this.placeOrder(actor, body);
+      await this.idempotency.complete(key, fingerprint, order);
+      return { order, replayed: false };
+    } catch (err) {
+      await this.idempotency.release(key);
+      throw err;
+    }
+  }
+
+  /** Prices and total are computed server-side from the caller's own cart. */
+  private async placeOrder(actor: AuthUser, body: CreateOrderBody): Promise<OrderDto> {
     const address = body.addressId
       ? await this.addresses.findOwned(actor.id, body.addressId)
       : await this.addresses.findDefault(actor.id);
@@ -64,7 +125,13 @@ export class OrdersService {
         { path: 'productId', message: result.productId },
       ]);
     }
-    return toOrderDto((await this.orders.findById(result.orderId))!);
+    const order = toOrderDto((await this.orders.findById(result.orderId))!);
+    // Stock changed: drop cached product data (after commit, never inside the transaction).
+    await invalidateProducts(
+      this.cache,
+      order.items.map((item) => item.productId),
+    );
+    return order;
   }
 
   /** Admins see every order; everyone else sees the orders they placed. */
@@ -107,6 +174,10 @@ export class OrdersService {
     if (!(await this.orders.cancel(id, CANCELLABLE))) {
       throw AppError.conflict(`Cannot cancel an order that is ${order.status}`);
     }
+    await invalidateProducts(
+      this.cache,
+      order.items.map((item) => item.productId),
+    );
     return toOrderDto((await this.orders.findById(id))!);
   }
 

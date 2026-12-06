@@ -6,13 +6,18 @@ import { idParam } from '../../shared/schemas.js';
 import type { OrdersController } from './orders.controller.js';
 import { createOrderBody, listOrdersQuery, updateOrderStatusBody } from './orders.schema.js';
 
-export function ordersRoutes(controller: OrdersController, authenticate: RequestHandler): Router {
+export function ordersRoutes(
+  controller: OrdersController,
+  authenticate: RequestHandler,
+  checkoutLimit: RequestHandler,
+): Router {
   const router = Router();
   router.use(authenticate);
   // Visibility and ownership (own orders / seller's products / admin) live in the service.
   router.post(
     '/',
     authorize(RoleName.CUSTOMER),
+    checkoutLimit,
     validate({ body: createOrderBody }),
     controller.checkout,
   );

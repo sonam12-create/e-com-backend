@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import type { Server } from 'node:http';
 import { env } from './config/env.js';
 import { AppDataSource } from './config/data-source.js';
+import { connectRedis, createRedis } from './config/redis.js';
 import { createApp } from './app.js';
 import { logger } from './shared/logger.js';
 
@@ -11,7 +12,10 @@ async function bootstrap(): Promise<void> {
   await AppDataSource.initialize();
   logger.info({ db: env.dbName }, 'Database connected');
 
-  const app = createApp({ dataSource: AppDataSource });
+  const redis = createRedis();
+  await connectRedis(redis);
+
+  const app = createApp({ dataSource: AppDataSource, redis });
   const server: Server = app.listen(env.PORT, () => {
     logger.info({ port: env.PORT, env: env.NODE_ENV }, 'HTTP server listening');
   });
@@ -32,6 +36,7 @@ async function bootstrap(): Promise<void> {
       if (err) logger.error({ err }, 'Error closing HTTP server');
       try {
         if (AppDataSource.isInitialized) await AppDataSource.destroy();
+        redis.disconnect();
         logger.info('Shutdown complete');
         process.exit(err ? 1 : 0);
       } catch (closeErr) {

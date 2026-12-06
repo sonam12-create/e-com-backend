@@ -20,6 +20,8 @@ import {
 import { addCartItemBody, updateCartItemBody } from '../modules/cart/cart.schema.js';
 import {
   createOrderBody,
+  IDEMPOTENCY_HEADER,
+  idempotencyKey,
   listOrdersQuery,
   updateOrderStatusBody,
 } from '../modules/orders/orders.schema.js';
@@ -40,6 +42,8 @@ interface Operation {
   access: Access;
   body?: ZodType;
   query?: ZodType;
+  /** Optional request headers. */
+  headers?: { name: string; schema: ZodType; description: string }[];
   status?: number;
 }
 
@@ -306,6 +310,14 @@ const ops: Operation[] = [
     summary: 'Checkout the cart (customer)',
     access: 'bearer',
     body: createOrderBody,
+    headers: [
+      {
+        name: IDEMPOTENCY_HEADER,
+        schema: idempotencyKey,
+        description:
+          'Optional. A retry with the same key and body returns the original order (header Idempotent-Replayed: true) for 24 h instead of placing another.',
+      },
+    ],
     status: 201,
   },
   {
@@ -349,6 +361,13 @@ function buildOperation(op: Operation) {
       ? [{ name: 'id', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }]
       : []),
     ...(op.query ? queryParams(op.query) : []),
+    ...(op.headers ?? []).map((h) => ({
+      name: h.name,
+      in: 'header',
+      required: false,
+      description: h.description,
+      schema: jsonSchema(h.schema),
+    })),
   ];
   return {
     tags: [op.tag],
@@ -368,6 +387,9 @@ function buildOperation(op: Operation) {
       '400': errorResponse,
       ...(op.access !== 'public' && { '401': errorResponse, '403': errorResponse }),
       ...(op.path.includes('{id}') && { '404': errorResponse }),
+      ...(op.path !== '/health' && {
+        '429': { $ref: '#/components/responses/RateLimited' },
+      }),
     },
   };
 }
@@ -392,26 +414,34 @@ export function buildOpenApiDocument() {
         refreshCookie: { type: 'apiKey', in: 'cookie', name: 'refresh_token' },
       },
       responses: {
+        RateLimited: {
+          description:
+            'Too many requests. Retry after the Retry-After seconds. Limited responses also carry X-RateLimit-Limit, X-RateLimit-Remaining and X-RateLimit-Reset.',
+          content: {
+            'application/json': { schema: { $ref: '#/components/schemas/ErrorBody' } },
+          },
+        },
         Error: {
           description: 'Error',
           content: {
-            'application/json': {
-              schema: {
-                type: 'object',
-                properties: {
-                  error: {
+            'application/json': { schema: { $ref: '#/components/schemas/ErrorBody' } },
+          },
+        },
+      },
+      schemas: {
+        ErrorBody: {
+          type: 'object',
+          properties: {
+            error: {
+              type: 'object',
+              properties: {
+                code: { type: 'string' },
+                message: { type: 'string' },
+                details: {
+                  type: 'array',
+                  items: {
                     type: 'object',
-                    properties: {
-                      code: { type: 'string' },
-                      message: { type: 'string' },
-                      details: {
-                        type: 'array',
-                        items: {
-                          type: 'object',
-                          properties: { path: { type: 'string' }, message: { type: 'string' } },
-                        },
-                      },
-                    },
+                    properties: { path: { type: 'string' }, message: { type: 'string' } },
                   },
                 },
               },

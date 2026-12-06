@@ -4,7 +4,7 @@ import type { DataSource } from 'typeorm';
 import { createApp } from '../src/app.js';
 import { RefreshToken } from '../src/entities/index.js';
 import { RoleName } from '../src/shared/constants.js';
-import { setupTestDb, teardownTestDb, truncateAll } from './helpers/db.js';
+import { setupTestDb, teardownTestDb, truncateAll, testRedis } from './helpers/db.js';
 import { factory, UNKNOWN_ID } from './helpers/factory.js';
 
 describe('users', () => {
@@ -14,7 +14,7 @@ describe('users', () => {
 
   beforeAll(async () => {
     ds = await setupTestDb();
-    app = createApp({ dataSource: ds });
+    app = createApp({ dataSource: ds, redis: await testRedis() });
     make = factory(ds);
   });
   beforeEach(truncateAll);

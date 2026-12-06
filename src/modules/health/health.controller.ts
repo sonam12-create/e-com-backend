@@ -6,6 +6,6 @@ export class HealthController {
 
   check = async (_req: Request, res: Response): Promise<void> => {
     const report = await this.healthService.check();
-    res.status(report.status === 'ok' ? 200 : 503).json(report);
+    res.status(report.status === 'down' ? 503 : 200).json(report);
   };
 }

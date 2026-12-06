@@ -1,13 +1,24 @@
-import express, { type Express } from 'express';
+import { createHash } from 'node:crypto';
+import express, { type Express, type Request, type RequestHandler } from 'express';
 import helmet from 'helmet';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import { pinoHttp } from 'pino-http';
+import type { Redis } from 'ioredis';
 import type { DataSource } from 'typeorm';
 import { env } from './config/env.js';
+import { DEFAULT_RATE_LIMITS, type RateLimitConfig } from './config/rate-limits.js';
 import { logger } from './shared/logger.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
 import { authenticate, optionalAuthenticate } from './middleware/authenticate.js';
+import {
+  noRateLimit,
+  rateLimit,
+  RedisRateLimitStore,
+  type RateLimitOptions,
+} from './middleware/rate-limiter.js';
+import { RedisCacheService } from './shared/cache/redis-cache.service.js';
+import { RedisIdempotencyStore } from './shared/idempotency/idempotency.store.js';
 import { docsRoutes } from './docs/docs.routes.js';
 import { HealthRepository } from './modules/health/health.repository.js';
 import { HealthService } from './modules/health/health.service.js';
@@ -45,13 +56,35 @@ import { ordersRoutes } from './modules/orders/orders.routes.js';
 
 export interface AppDependencies {
   dataSource: DataSource;
+  redis: Redis;
+  /** Defaults to DEFAULT_RATE_LIMITS, or off when RATE_LIMIT_ENABLED=false. */
+  rateLimits?: RateLimitConfig | false;
 }
 
+const IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60;
+
+const clientIp = (req: Request) => req.ip ?? 'unknown';
+/** The email is hashed so the limiter never stores addresses in Redis. */
+const ipAndEmail = (req: Request) => {
+  const body: unknown = req.body;
+  const email =
+    body && typeof body === 'object' && 'email' in body && typeof body.email === 'string'
+      ? body.email.trim().toLowerCase()
+      : '';
+  return `${clientIp(req)}:${createHash('sha256').update(email).digest('hex').slice(0, 32)}`;
+};
+
 /** Builds the Express app (composition root). Does not listen. */
-export function createApp({ dataSource }: AppDependencies): Express {
+export function createApp({
+  dataSource,
+  redis,
+  rateLimits = env.RATE_LIMIT_ENABLED ? DEFAULT_RATE_LIMITS : false,
+}: AppDependencies): Express {
   const app = express();
 
   app.disable('x-powered-by');
+  // Decides what req.ip is (and therefore the rate-limit key) behind a reverse proxy.
+  app.set('trust proxy', env.TRUST_PROXY);
   app.use(helmet());
   app.use(
     cors({
@@ -73,6 +106,20 @@ export function createApp({ dataSource }: AppDependencies): Express {
   const requireAuth = authenticate(tokenService);
   const maybeAuth = optionalAuthenticate(tokenService);
 
+  const cache = new RedisCacheService(redis, logger, {
+    prefix: 'cache:',
+    defaultTtlSeconds: env.CACHE_TTL_SECONDS,
+  });
+  const idempotency = new RedisIdempotencyStore(redis, logger, {
+    prefix: 'idem:',
+    ttlSeconds: IDEMPOTENCY_TTL_SECONDS,
+  });
+  const rateLimitStore = new RedisRateLimitStore(redis);
+  const limiter = (name: keyof RateLimitConfig, key: RateLimitOptions['key']): RequestHandler =>
+    rateLimits
+      ? rateLimit(rateLimitStore, logger, { name, key, ...rateLimits[name] })
+      : noRateLimit;
+
   const usersRepository = new UsersRepository(dataSource);
   const refreshTokenRepository = new RefreshTokenRepository(dataSource);
   const addressesRepository = new AddressesRepository(dataSource);
@@ -82,7 +129,7 @@ export function createApp({ dataSource }: AppDependencies): Express {
   const ordersRepository = new OrdersRepository(dataSource);
 
   const healthController = new HealthController(
-    new HealthService(new HealthRepository(dataSource)),
+    new HealthService(new HealthRepository(dataSource, redis)),
   );
   const authController = new AuthController(
     new AuthService(usersRepository, refreshTokenRepository, tokenService),
@@ -94,27 +141,42 @@ export function createApp({ dataSource }: AppDependencies): Express {
   );
   const addressesController = new AddressesController(new AddressesService(addressesRepository));
   const categoriesController = new CategoriesController(
-    new CategoriesService(categoriesRepository),
+    new CategoriesService(categoriesRepository, cache),
   );
   const productsController = new ProductsController(
-    new ProductsService(productsRepository, categoriesRepository),
+    new ProductsService(productsRepository, categoriesRepository, cache),
   );
   const cartController = new CartController(new CartService(cartRepository, productsRepository));
   const ordersController = new OrdersController(
-    new OrdersService(ordersRepository, cartRepository, addressesRepository),
+    new OrdersService(ordersRepository, cartRepository, addressesRepository, cache, idempotency),
   );
 
   // ---- Routes
   app.use('/health', healthRoutes(healthController));
   app.use('/docs', docsRoutes());
-  app.use('/auth', authRoutes(authController, requireAuth));
+  app.use(limiter('global', clientIp));
+  app.use(
+    '/auth',
+    authRoutes(authController, requireAuth, {
+      login: limiter('login', ipAndEmail),
+      register: limiter('register', ipAndEmail),
+      refresh: limiter('refresh', clientIp),
+    }),
+  );
   // Must be mounted before /users so "me" is not parsed as a user id.
   app.use('/users/me/addresses', addressesRoutes(addressesController, requireAuth));
   app.use('/users', usersRoutes(usersController, requireAuth));
   app.use('/categories', categoriesRoutes(categoriesController, requireAuth));
   app.use('/products', productsRoutes(productsController, requireAuth, maybeAuth));
   app.use('/cart', cartRoutes(cartController, requireAuth));
-  app.use('/orders', ordersRoutes(ordersController, requireAuth));
+  app.use(
+    '/orders',
+    ordersRoutes(
+      ordersController,
+      requireAuth,
+      limiter('checkout', (req) => req.user?.id),
+    ),
+  );
 
   app.use(notFoundHandler);
   app.use(errorHandler);

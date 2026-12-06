@@ -5,3 +5,6 @@ process.env.NODE_ENV = 'test';
 // dotenv does not override variables that are already set.
 process.env.ACCESS_TOKEN_SECRET = 'test-access-secret-0123456789-abcdefghijklmnop';
 process.env.REFRESH_TOKEN_SECRET = 'test-refresh-secret-0123456789-abcdefghijklmnop';
+
+// Rate limits are off by default; tests/rate-limit.test.ts enables them explicitly.
+process.env.RATE_LIMIT_ENABLED = 'false';
