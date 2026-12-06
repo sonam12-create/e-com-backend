@@ -1,14 +1,14 @@
 # E-commerce Backend
 
-REST API for an e-commerce store, built with **Node.js, TypeScript (strict, ES modules), Express 5, TypeORM and PostgreSQL**.
+REST API for an e-commerce store, built with **Node.js, TypeScript (strict, ES modules), Express 5, TypeORM, PostgreSQL and Redis**.
 
 > Work in progress. The full README (architecture, API summary, security decisions, race-condition results) lands in the final phase.
 
 ## Quick start
 
 ```bash
-cp .env.example .env          # fill in POSTGRES_*, SEED_*_PASSWORD and the two token secrets
-docker compose up -d postgres
+cp .env.example .env          # fill in POSTGRES_*, REDIS_PASSWORD, SEED_*_PASSWORD and the two token secrets
+docker compose up -d          # postgres + redis
 npm install
 npm run migration:run
 npm run seed
@@ -22,7 +22,8 @@ npm run dev                   # http://localhost:3000/health
 | `npm run dev`                                         | Dev server with watch mode                                                                     |
 | `npm run build` / `npm start`                         | Compile to `dist/` and run it                                                                  |
 | `npm run lint` / `npm run format`                     | ESLint + Prettier                                                                              |
-| `npm test`                                            | Jest + Supertest (uses a separate `<POSTGRES_DB>_test` database)                               |
+| `npm test`                                            | Jest + Supertest (separate `<POSTGRES_DB>_test` database and Redis logical database 1)         |
+| `npm run test:race`                                   | Concurrency proof: 100 parallel buyers for the last 10 units, double submits, idempotency      |
 | `npm run migration:generate -- src/migrations/<Name>` | Generate a migration from entity changes                                                       |
 | `npm run migration:run` / `migration:revert`          | Apply / roll back migrations                                                                   |
 | `npm run seed`                                        | Idempotent seed: admin, seller (+customer role), customer (+2 addresses), categories, products |
@@ -72,6 +73,69 @@ Interactive docs (Swagger UI) are served at `/docs`, generated from the same zod
 - Errors return `{ error: { code, message, details? } }`; validation errors list every problem with its path (e.g. `body.price`).
 - Money is always a string with two decimals (`"19.90"`); prices and totals are computed on the server, never taken from the client.
 - **Checkout** runs in one transaction: each cart line decrements stock with `UPDATE ... SET stock = stock - qty WHERE stock >= qty RETURNING price` (also taking the price snapshot), then the order, its items and the address snapshot are inserted and the cart is emptied. If any line cannot be fulfilled everything rolls back with `409 INSUFFICIENT_STOCK`.
+
+## Redis: caching, rate limiting, idempotency
+
+One ioredis client is created at boot and injected into a `CacheService`, the rate limiter and the idempotency store; services depend on interfaces, never on Redis. Redis being down never takes the API down: the cache and the limiter **fail open** (served from Postgres, warning logged) and `/health` reports `degraded`.
+
+### Caching (cache-aside)
+
+| Cached                                       | Key                                       | Invalidated by                                                        |
+| -------------------------------------------- | ----------------------------------------- | --------------------------------------------------------------------- |
+| `GET /products/:id`                          | `product:<id>`                            | product update / delete, checkout and cancel (stock), category rename |
+| `GET /products?...`                          | `products:v<N>:<hash of query>`           | any product write or stock change bumps `N`                           |
+| `GET /categories/:id`, `GET /categories?...` | `category:<id>`, `categories:v<N>:<hash>` | category writes                                                       |
+
+- TTL `CACHE_TTL_SECONDS` (60 to 300, default 120) plus up to 10 % random jitter so keys do not expire together.
+- Lists are invalidated with a per-namespace **version key**: bumping it makes every old list key unreachable (they expire on their own). Renaming a category deletes product details by prefix with incremental `SCAN` + `UNLINK`, never `KEYS`.
+- **Stampede protection**: on a miss only one caller takes a short `SET NX PX` lock and rebuilds; concurrent callers wait briefly for its result. The lock is released with a compare-and-delete script.
+- Invalidation runs after the database commit, never inside a transaction. A read racing a write can at worst re-cache an old value until its TTL expires.
+
+### Rate limiting
+
+Sliding-window log in one atomic Lua script (sorted set per key, Redis clock). Rejected requests are not counted, so a blocked client recovers as the window slides.
+
+| Scope                                     | Limit           | Key                        |
+| ----------------------------------------- | --------------- | -------------------------- |
+| Every route except `/health`, `/docs`     | 100 / min       | client IP                  |
+| `POST /auth/login`, `POST /auth/register` | 5 / 15 min each | client IP + email (hashed) |
+| `POST /auth/refresh`                      | 10 / min        | client IP                  |
+| `POST /orders`                            | 10 / min        | user                       |
+
+Responses carry `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` (seconds until a slot frees up); over the limit the API answers `429 RATE_LIMITED` with `Retry-After`. The client IP comes from `req.ip`, so set `TRUST_PROXY` to match the deployment (`false` when exposed directly, `1` behind one reverse proxy); otherwise anyone could pick their own IP with `X-Forwarded-For`.
+
+### Idempotent checkout
+
+`POST /orders` accepts an optional `Idempotency-Key` header (8 to 128 characters of `A-Za-z0-9_-`), scoped to the user and kept for 24 h:
+
+- First request: the key is claimed atomically (`SET NX`) as _pending_, the order is placed, and the response is stored.
+- Retry with the same key and body: the stored order comes back with `201` and `Idempotent-Replayed: true`. No second order.
+- Retry while the first is still running: `409 IDEMPOTENCY_IN_PROGRESS`. Same key with a different body: `422 IDEMPOTENCY_KEY_REUSED`.
+- A failed attempt (empty cart, out of stock, ...) frees the key so it can be retried.
+- If Redis is unavailable a request **with** a key gets `503` instead of risking a duplicate order.
+
+## Concurrency: many users buying the last item
+
+Checkout runs in one short transaction with no network calls inside it:
+
+1. Lock the customer's cart row (`SELECT ... FOR UPDATE`) so a double submit of the same cart runs one after the other; the second finds the cart empty.
+2. Read the cart lines **sorted by product id**, so every transaction takes product row locks in the same order and two multi-item checkouts cannot deadlock.
+3. Per line, one atomic conditional update that also reads the price snapshot:
+   `UPDATE products SET stock = stock - $qty WHERE id = $id AND stock >= $qty AND is_active AND deleted_at IS NULL RETURNING price`.
+   If it changes 0 rows the whole transaction rolls back and the API returns `409 INSUFFICIENT_STOCK`.
+4. Insert the order and its items, empty the cart, commit.
+
+The database `CHECK (stock >= 0)` stays on as a last line of defence.
+
+**Proof** (`npm run test:race`, run 5 times in a row, all green): 100 customers check out the last 10 units at the same time → exactly 10 orders, 90 × `409`, stock `0`, never negative. Also: 60 parallel two-item carts listed in opposite orders (no deadlock, no oversell), 5 parallel submits of one cart (1 order), and 10 parallel requests sharing an `Idempotency-Key` (1 order).
+
+Alternatives considered:
+
+| Approach                                                                     | Why not the primary choice                                                                                                                                                |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pessimistic `SELECT ... FOR UPDATE` on the product, then check and decrement | Correct, but two round trips per line while holding the lock; the conditional `UPDATE` takes the same row lock for one statement only.                                    |
+| Optimistic `@VersionColumn` check with retry                                 | Under contention for a hot item most attempts conflict and retry, adding latency and load exactly when traffic peaks. The version column is still used for product edits. |
+| Redis counter / Lua reservation in front of Postgres                         | Fast, but two sources of truth for stock that must be reconciled; unnecessary at this scale.                                                                              |
 
 ## Data model
 

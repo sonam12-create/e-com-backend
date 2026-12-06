@@ -141,6 +141,8 @@ Content-Type: application/json
 POST {{baseUrl}}/orders
 Authorization: Bearer {{token}}
 Content-Type: application/json
+# Optional: resend with the same key and the original order comes back instead of a new one.
+Idempotency-Key: checkout-0001-change-me
 
 {}
 
