@@ -54,6 +54,11 @@ export class RefreshTokenRepository {
     await this.tokens.update({ id, revokedAt: IsNull() }, { revokedAt: new Date() });
   }
 
+  /** Ends every session of a user (e.g. when an admin deactivates the account). */
+  async revokeAllForUser(userId: string): Promise<void> {
+    await this.tokens.update({ userId, revokedAt: IsNull() }, { revokedAt: new Date() });
+  }
+
   /** Revokes every still-active token of a login session (used on reuse detection). */
   async revokeFamily(familyId: string): Promise<number> {
     const result = await this.tokens.update(
