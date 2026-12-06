@@ -20,7 +20,9 @@
     "migration:generate": "npm run typeorm -- migration:generate",
     "migration:run": "npm run typeorm -- migration:run",
     "migration:revert": "npm run typeorm -- migration:revert",
-    "seed": "tsx src/seed.ts"
+    "seed": "tsx src/seed.ts",
+    "migration:run:prod": "typeorm -d dist/config/data-source.js migration:run",
+    "seed:prod": "node dist/seed.js"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",
