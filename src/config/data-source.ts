@@ -1,8 +1,8 @@
 import 'reflect-metadata';
-import path from 'node:path';
 import { DataSource } from 'typeorm';
 import { env } from './env.js';
 import { entities } from '../entities/index.js';
+import { migrations } from '../migrations/index.js';
 import { SnakeNamingStrategy } from './snake-naming.strategy.js';
 
 /**
@@ -22,6 +22,6 @@ export const AppDataSource = new DataSource({
   // Built-in gen_random_uuid() (PG 13+); no uuid-ossp extension needed.
   uuidExtension: 'pgcrypto',
   entities,
-  migrations: [path.join(import.meta.dirname, '..', 'migrations', '*.{ts,js}').replace(/\\/g, '/')],
+  migrations,
   migrationsTableName: 'migrations',
 });
