@@ -7,7 +7,7 @@ REST API for an e-commerce store, built with **Node.js, TypeScript (strict, ES m
 ## Quick start
 
 ```bash
-cp .env.example .env          # fill in POSTGRES_* and SEED_*_PASSWORD
+cp .env.example .env          # fill in POSTGRES_*, SEED_*_PASSWORD and the two token secrets
 docker compose up -d postgres
 npm install
 npm run migration:run
@@ -26,6 +26,26 @@ npm run dev                   # http://localhost:3000/health
 | `npm run migration:generate -- src/migrations/<Name>` | Generate a migration from entity changes                                                       |
 | `npm run migration:run` / `migration:revert`          | Apply / roll back migrations                                                                   |
 | `npm run seed`                                        | Idempotent seed: admin, seller (+customer role), customer (+2 addresses), categories, products |
+
+## Authentication
+
+| Endpoint              | Auth           | Notes                                                                                         |
+| --------------------- | -------------- | --------------------------------------------------------------------------------------------- |
+| `POST /auth/register` | public         | `{ email, password, name, role? }`; `role` is `customer` (default) or `seller`, never `admin` |
+| `POST /auth/login`    | public         | `{ email, password }`                                                                         |
+| `POST /auth/refresh`  | refresh cookie | Rotates the refresh token, returns a new access token                                         |
+| `POST /auth/logout`   | refresh cookie | Revokes the refresh token and clears the cookie                                               |
+| `GET /auth/me`        | Bearer         | Current user                                                                                  |
+
+Successful register/login/refresh responses return `{ user, accessToken, tokenType: "Bearer", expiresIn }` and set the refresh cookie.
+
+- **Access token**: JWT (HS256, algorithm pinned on verify), 15 min, claims `sub` and `roles` (a user can hold several roles). Sent as `Authorization: Bearer <token>`.
+- **Refresh token**: 256-bit random opaque value, 7 days, in an `httpOnly`, `sameSite=strict` cookie scoped to `/auth` (`secure` in production). The database stores only its HMAC-SHA256 (keyed with `REFRESH_TOKEN_SECRET`), never the token itself.
+- **Rotation and reuse detection**: every refresh revokes the used token and issues a new one in the same family. Presenting an already-used token revokes the whole family (that login session). A conditional `UPDATE ... WHERE revoked_at IS NULL` makes concurrent refreshes with the same token safe: exactly one wins.
+- **Passwords**: bcrypt cost 12, 8 to 72 bytes (bcrypt ignores bytes after 72, so longer passwords are rejected rather than silently truncated).
+- **No user enumeration on login**: unknown email, wrong password and inactive account all return the same `401`, and an unknown email still runs one bcrypt comparison so response times match.
+- **Authorization**: `authenticate` verifies the JWT; `authorize(...roles)` returns `403` unless the user holds at least one of the roles. Ownership rules (e.g. a seller edits only their own products) are enforced in services.
+- Access tokens are stateless, so a deactivated user keeps API access until their current access token expires (at most 15 min); refresh is refused immediately.
 
 ## Data model
 
