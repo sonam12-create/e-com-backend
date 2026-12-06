@@ -1,0 +1,14 @@
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+*.log
+
+# Secrets (keep .env.example tracked)
+.env
+.env.*
+!.env.example
+
+# Markdown: keep only README.md in the repo
+*.md
+!README.md
