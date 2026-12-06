@@ -47,6 +47,32 @@ Successful register/login/refresh responses return `{ user, accessToken, tokenTy
 - **Authorization**: `authenticate` verifies the JWT; `authorize(...roles)` returns `403` unless the user holds at least one of the roles. Ownership rules (e.g. a seller edits only their own products) are enforced in services.
 - Access tokens are stateless, so a deactivated user keeps API access until their current access token expires (at most 15 min); refresh is refused immediately.
 
+## API
+
+Interactive docs (Swagger UI) are served at `/docs`, generated from the same zod schemas that validate requests; the raw OpenAPI 3.1 document is at `/docs/openapi.json`. [`api.http`](api.http) has a ready-to-run request for every endpoint (VS Code REST Client / JetBrains HTTP client).
+
+| Resource   | Endpoints                                                                                                      | Who                                                                           |
+| ---------- | -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| Users      | `GET /users` (paginated, `search`, `role`, `isActive`)                                                         | admin                                                                         |
+|            | `GET /users/:id`, `PATCH /users/:id` (name)                                                                    | self or admin                                                                 |
+|            | `PUT /users/:id/roles` `{ roles: [...] }`, `PATCH /users/:id/status` `{ isActive }`                            | admin (cannot demote or deactivate themselves; deactivation revokes sessions) |
+| Addresses  | `GET/POST /users/me/addresses`, `PATCH/DELETE /users/me/addresses/:id`, `POST /users/me/addresses/:id/default` | any signed-in user, own addresses only (max 20; first one is the default)     |
+| Categories | `GET /categories`, `GET /categories/:id`                                                                       | public                                                                        |
+|            | `POST`, `PATCH /:id`, `DELETE /:id` (409 while it still has products)                                          | admin                                                                         |
+| Products   | `GET /products` (`categoryId`, `sellerId`, `minPrice`, `maxPrice`, `search`, `sort`), `GET /products/:id`      | public (inactive products visible only to their seller and admins)            |
+|            | `POST /products`                                                                                               | seller                                                                        |
+|            | `PATCH /products/:id`, `DELETE /products/:id` (soft delete, also removed from carts)                           | owning seller or admin                                                        |
+| Cart       | `GET /cart`, `POST /cart/items`, `PATCH/DELETE /cart/items/:id`, `DELETE /cart`                                | customer                                                                      |
+| Orders     | `POST /orders` `{ addressId? }` (checkout)                                                                     | customer                                                                      |
+|            | `GET /orders`, `GET /orders/:id`                                                                               | own orders; sellers see orders containing their products; admins see all      |
+|            | `PATCH /orders/:id/status` (forward only: pending → paid → shipped → delivered)                                | seller of an item in the order, or admin                                      |
+|            | `POST /orders/:id/cancel` (pending or paid only; restocks)                                                     | order owner or admin                                                          |
+
+- Lists return `{ data, meta: { page, limit, total } }`; `limit` defaults to 20, max 50.
+- Errors return `{ error: { code, message, details? } }`; validation errors list every problem with its path (e.g. `body.price`).
+- Money is always a string with two decimals (`"19.90"`); prices and totals are computed on the server, never taken from the client.
+- **Checkout** runs in one transaction: each cart line decrements stock with `UPDATE ... SET stock = stock - qty WHERE stock >= qty RETURNING price` (also taking the price snapshot), then the order, its items and the address snapshot are inserted and the cart is emptied. If any line cannot be fulfilled everything rolls back with `409 INSUFFICIENT_STOCK`.
+
 ## Data model
 
 UUID primary keys and `created_at` / `updated_at` on every table. The schema is owned by migrations (`synchronize` is always off).
@@ -140,6 +166,11 @@ erDiagram
         uuid user_id FK
         enum status "pending | paid | shipped | delivered | cancelled"
         numeric total_amount "12,2 CHECK >= 0"
+        varchar shipping_recipient_name "address snapshot"
+        varchar shipping_line1
+        varchar shipping_city
+        varchar shipping_postal_code
+        char shipping_country_code "+ phone, line2, state"
     }
     ORDER_ITEMS {
         uuid id PK
@@ -158,3 +189,4 @@ Integrity rules enforced in the database, not only in code:
 - Indexes: `user_roles(role_id)`, `addresses(user_id)`, `products(category_id)`, `products(seller_id)`, `orders(user_id, created_at)`, `refresh_tokens(user_id)`, `refresh_tokens(family_id)`.
 - Foreign keys: deleting a user cascades to their role mappings, addresses, cart and refresh tokens (a role in use cannot be deleted), but is blocked while they have orders or products. Order items keep a `unit_price` snapshot so later price changes never rewrite history.
 - Money is `numeric(12,2)` and handled as a string in TypeScript to avoid floating-point drift.
+- Orders copy the shipping address into `shipping_*` columns at checkout, so editing or deleting a saved address never changes past orders.

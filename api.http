@@ -1,0 +1,164 @@
+### E-commerce API — request collection
+### Works with the VS Code "REST Client" extension and JetBrains HTTP Client.
+### Run "login" first; the access token and refresh cookie are captured automatically.
+### Swagger UI: http://localhost:3000/docs
+
+@baseUrl = http://localhost:3000
+@email = customer@example.com
+# Set this to the seed password from your local .env (SEED_CUSTOMER_PASSWORD).
+@password = change-me
+
+### Health
+GET {{baseUrl}}/health
+
+### Register (role: customer | seller; admin is rejected)
+POST {{baseUrl}}/auth/register
+Content-Type: application/json
+
+{
+  "email": "new.user@example.com",
+  "password": "a-long-password",
+  "name": "New User",
+  "role": "customer"
+}
+
+### Login
+# @name login
+POST {{baseUrl}}/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "{{password}}"
+}
+
+@token = {{login.response.body.accessToken}}
+
+### Current user
+GET {{baseUrl}}/auth/me
+Authorization: Bearer {{token}}
+
+### Refresh (uses the refresh_token cookie set by login)
+POST {{baseUrl}}/auth/refresh
+
+### Logout
+POST {{baseUrl}}/auth/logout
+
+### ---------------------------------------------------------------- Users (admin)
+GET {{baseUrl}}/users?page=1&limit=20&role=seller
+Authorization: Bearer {{token}}
+
+### Update my name (self or admin)
+PATCH {{baseUrl}}/users/{{login.response.body.user.id}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{ "name": "Renamed Customer" }
+
+### Replace roles (admin)
+PUT {{baseUrl}}/users/00000000-0000-0000-0000-000000000000/roles
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{ "roles": ["customer", "seller"] }
+
+### Deactivate (admin)
+PATCH {{baseUrl}}/users/00000000-0000-0000-0000-000000000000/status
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{ "isActive": false }
+
+### ---------------------------------------------------------------- Addresses (mine)
+GET {{baseUrl}}/users/me/addresses
+Authorization: Bearer {{token}}
+
+### Add an address
+# @name address
+POST {{baseUrl}}/users/me/addresses
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "label": "Home",
+  "recipientName": "Demo Customer",
+  "line1": "12 MG Road",
+  "city": "Pune",
+  "state": "MH",
+  "postalCode": "411001",
+  "countryCode": "IN",
+  "isDefault": true
+}
+
+### Make it the default
+POST {{baseUrl}}/users/me/addresses/{{address.response.body.id}}/default
+Authorization: Bearer {{token}}
+
+### ---------------------------------------------------------------- Catalogue (public)
+# @name categories
+GET {{baseUrl}}/categories
+
+###
+# @name products
+GET {{baseUrl}}/products?search=press&minPrice=10&maxPrice=100&sort=price_asc&limit=10
+
+###
+GET {{baseUrl}}/products/{{products.response.body.data[0].id}}
+
+### Create a category (admin)
+POST {{baseUrl}}/categories
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{ "name": "Garden & Outdoors" }
+
+### Create a product (seller)
+POST {{baseUrl}}/products
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "categoryId": "{{categories.response.body.data[0].id}}",
+  "name": "Mechanical Keyboard",
+  "description": "Hot-swappable switches",
+  "price": "89.00",
+  "stock": 30
+}
+
+### ---------------------------------------------------------------- Cart (customer)
+GET {{baseUrl}}/cart
+Authorization: Bearer {{token}}
+
+### Add to cart
+POST {{baseUrl}}/cart/items
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{ "productId": "{{products.response.body.data[0].id}}", "quantity": 2 }
+
+### ---------------------------------------------------------------- Orders
+# @name order
+POST {{baseUrl}}/orders
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{}
+
+### My orders
+GET {{baseUrl}}/orders?page=1&limit=10
+Authorization: Bearer {{token}}
+
+### One order
+GET {{baseUrl}}/orders/{{order.response.body.id}}
+Authorization: Bearer {{token}}
+
+### Advance status (seller of an item, or admin): pending -> paid -> shipped -> delivered
+PATCH {{baseUrl}}/orders/{{order.response.body.id}}/status
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{ "status": "paid" }
+
+### Cancel (customer or admin; pending or paid only) — restocks items
+POST {{baseUrl}}/orders/{{order.response.body.id}}/cancel
+Authorization: Bearer {{token}}
