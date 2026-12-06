@@ -15,6 +15,7 @@
     "format": "prettier --write .",
     "typecheck": "tsc -p tsconfig.test.json",
     "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js --runInBand",
+    "test:race": "node --experimental-vm-modules node_modules/jest/bin/jest.js --runInBand --config jest.race.config.js",
     "typeorm": "tsx ./node_modules/typeorm/cli.js -d src/config/data-source.ts",
     "migration:generate": "npm run typeorm -- migration:generate",
     "migration:run": "npm run typeorm -- migration:run",

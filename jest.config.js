@@ -2,6 +2,8 @@
 const config = {
   testEnvironment: 'node',
   roots: ['<rootDir>/tests'],
+  // The concurrency proofs are slower; they run with `npm run test:race`.
+  testPathIgnorePatterns: ['/node_modules/', '/tests/race/'],
   extensionsToTreatAsEsm: ['.ts'],
   // Source uses ESM-style `.js` import specifiers; map them back to the `.ts` files.
   moduleNameMapper: { '^(\\.{1,2}/.*)\\.js$': '$1' },
