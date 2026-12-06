@@ -1,5 +1,12 @@
 import { In, type DataSource, type Repository } from 'typeorm';
-import { CartItem, Order, OrderItem, Product, type ShippingAddress } from '../../entities/index.js';
+import {
+  Cart,
+  CartItem,
+  Order,
+  OrderItem,
+  Product,
+  type ShippingAddress,
+} from '../../entities/index.js';
 import { OrderStatus } from '../../shared/constants.js';
 import { fromCents, toCents } from '../../shared/money.js';
 import { skipFor, type PageQuery } from '../../shared/pagination.js';
@@ -24,6 +31,7 @@ export class OrdersRepository {
 
   /**
    * Checkout in ONE transaction:
+   *  0. lock the cart row so concurrent checkouts of one cart run one after the other,
    *  1. read the cart lines in product-id order (a fixed lock order prevents deadlocks),
    *  2. per line, atomically `stock = stock - qty WHERE stock >= qty` and read the price
    *     in the same statement (the price snapshot),
@@ -37,6 +45,15 @@ export class OrdersRepository {
   }): Promise<CheckoutResult> {
     try {
       return await this.dataSource.transaction(async (manager) => {
+        // Serialise checkouts of the same cart (double submit): the second one waits here,
+        // then finds the cart already emptied instead of turning it into a second order.
+        await manager
+          .getRepository(Cart)
+          .createQueryBuilder('cart')
+          .setLock('pessimistic_write')
+          .where('cart.id = :id', { id: input.cartId })
+          .getOne();
+
         const lines = await manager.getRepository(CartItem).find({
           where: { cartId: input.cartId },
           order: { productId: 'ASC' },
