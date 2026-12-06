@@ -1,19 +1,101 @@
 # E-commerce Backend
 
-REST API for an e-commerce store, built with **Node.js, TypeScript (strict, ES modules), Express 5, TypeORM, PostgreSQL and Redis**.
+[![CI](https://github.com/sonam12-create/e-com-backend/actions/workflows/ci.yml/badge.svg)](https://github.com/sonam12-create/e-com-backend/actions/workflows/ci.yml)
 
-> Work in progress. The full README (architecture, API summary, security decisions, race-condition results) lands in the final phase.
+REST API for an e-commerce store, built with **Node.js 22, TypeScript (strict, ES modules), Express 5, TypeORM, PostgreSQL and Redis**.
 
-## Quick start
+Customers browse a catalogue, keep a cart and check out into orders; sellers list products and fulfil orders; admins manage users, roles and categories. The focus is backend fundamentals done properly:
+
+- **Correct under concurrency**: checkout never oversells, proven by a test where 100 buyers race for the last 10 units.
+- **Secure auth**: short-lived JWTs, rotating refresh tokens with reuse detection, bcrypt, rate-limited login.
+- **Layered and testable**: routes → controller → service → repository with constructor injection; 103 integration tests plus race tests on real Postgres and Redis.
+- **Production-ready**: Redis cache-aside with stampede protection, sliding-window rate limits, idempotent checkout, migrations only, Docker image, CI.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    client([Client]) -->|HTTPS| mw
+
+    subgraph api[Express API]
+        mw[helmet · CORS · JSON 10 kb · pino-http<br/>rate limiter · authenticate / authorize · zod validate]
+        mw --> routes[Routes] --> controllers[Controllers]
+        controllers --> services[Services<br/>business rules · ownership checks]
+        services --> repos[Repositories]
+        services -. CacheService / IdempotencyStore interfaces .-> redisAdapters[Redis adapters]
+        mw -. sliding-window Lua .-> redisAdapters
+    end
+
+    repos -->|TypeORM, parameterised SQL,<br/>transactions| pg[(PostgreSQL 16)]
+    redisAdapters -->|ioredis| redis[(Redis 7)]
+```
+
+- **Routes** wire middleware only. **Controllers** read the request and shape the response. **Services** hold business logic and never see `req`/`res`. **Repositories** own all database access.
+- Everything is created in one composition root (`src/app.ts`) and passed in through constructors, so no service imports Redis or the DataSource. Tests build the same app against a test database.
+- One `AppError` type and a central error handler: clients get `{ error: { code, message, details? } }` and never a stack trace or SQL error.
+
+```
+src/
+  config/       env (zod, fail fast), data source, redis client, rate-limit tiers
+  entities/     TypeORM entities          migrations/   explicit migration list
+  middleware/   authenticate, authorize, validate, rate limiter, error handler
+  modules/<x>/  routes · controller · service · repository · schema (zod) · dto
+  shared/       AppError, logger, cache, idempotency store, pagination, money
+  docs/         OpenAPI document generated from the zod schemas
+  app.ts        composition root (no listen)     server.ts   boot + graceful shutdown
+```
+
+## Getting started
+
+### With Docker (everything in containers)
 
 ```bash
-cp .env.example .env          # fill in POSTGRES_*, REDIS_PASSWORD, SEED_*_PASSWORD and the two token secrets
-docker compose up -d          # postgres + redis
+cp .env.example .env    # fill in POSTGRES_*, REDIS_PASSWORD, SEED_*_PASSWORD and the two token secrets
+docker compose up -d --build                          # postgres, redis and the API (waits for healthy DB + Redis)
+docker compose run --rm api npm run migration:run:prod
+docker compose run --rm api npm run seed:prod         # optional demo data
+curl http://localhost:3000/health                     # API_PORT in .env changes the host port
+```
+
+Open http://localhost:3000/docs for the interactive API docs. The image is a multi-stage build (compiled JS and production dependencies only) that runs as the unprivileged `node` user, with a Docker healthcheck on `/health`. Migrations are an explicit step rather than run on boot, so several API replicas never race to migrate.
+
+### Local development
+
+```bash
+cp .env.example .env
+docker compose up -d postgres redis
 npm install
 npm run migration:run
 npm run seed
-npm run dev                   # http://localhost:3000/health
+npm run dev             # http://localhost:3000/health, restarts on change
 ```
+
+Generate secrets with `node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"`.
+
+### Environment variables
+
+Validated with zod at boot: the process exits with a list of the invalid variable names (never their values).
+
+| Variable                                              | Default                  | Notes                                                                             |
+| ----------------------------------------------------- | ------------------------ | --------------------------------------------------------------------------------- |
+| `NODE_ENV`                                            | `development`            | `development`, `test` or `production` (the Docker image sets `production`)        |
+| `PORT`                                                | `3000`                   | HTTP port inside the process/container                                            |
+| `API_PORT`                                            | `3000`                   | Host port for the compose `api` service                                           |
+| `LOG_LEVEL`                                           | `info`                   | pino level; pretty logs in development, JSON otherwise                            |
+| `CORS_ORIGINS`                                        | empty                    | Comma-separated browser origins allowed to call the API                           |
+| `TRUST_PROXY`                                         | `false`                  | Express `trust proxy`: `false`, `true`, a hop count such as `1`, or a subnet list |
+| `POSTGRES_HOST` / `POSTGRES_PORT`                     | `localhost` / `5432`     | Compose overrides the host to `postgres` for the API container                    |
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | required                 | Shared with the Postgres container                                                |
+| `POSTGRES_TEST_DB`                                    | `<POSTGRES_DB>_test`     | Database used by the tests (created automatically)                                |
+| `REDIS_HOST` / `REDIS_PORT`                           | `localhost` / `6379`     | Compose overrides the host to `redis` for the API container                       |
+| `REDIS_PASSWORD`                                      | required by compose      | Passed to `redis-server --requirepass`                                            |
+| `REDIS_DB` / `REDIS_TEST_DB`                          | `0` / `1`                | Logical databases for the app and the tests                                       |
+| `CACHE_TTL_SECONDS`                                   | `120`                    | 60 to 300; a random jitter of up to 10 % is added                                 |
+| `RATE_LIMIT_ENABLED`                                  | `true`                   | Turn the rate limiter off (the tests do)                                          |
+| `ACCESS_TOKEN_SECRET` / `REFRESH_TOKEN_SECRET`        | required                 | At least 32 characters each, and different from each other                        |
+| `ACCESS_TOKEN_TTL_SECONDS` / `REFRESH_TOKEN_TTL_DAYS` | `900` / `7`              | Token lifetimes                                                                   |
+| `SEED_{ADMIN,SELLER,CUSTOMER}_EMAIL`                  | `admin@example.com`, ... | Seed accounts                                                                     |
+| `SEED_{ADMIN,SELLER,CUSTOMER}_PASSWORD`               | required for `seed`      | At least 8 characters; never hardcoded                                            |
 
 ## Scripts
 
@@ -27,6 +109,7 @@ npm run dev                   # http://localhost:3000/health
 | `npm run migration:generate -- src/migrations/<Name>` | Generate a migration from entity changes                                                       |
 | `npm run migration:run` / `migration:revert`          | Apply / roll back migrations                                                                   |
 | `npm run seed`                                        | Idempotent seed: admin, seller (+customer role), customer (+2 addresses), categories, products |
+| `npm run migration:run:prod` / `seed:prod`            | Same, from the compiled `dist/` (used inside the Docker image)                                 |
 
 ## Authentication
 
@@ -136,6 +219,27 @@ Alternatives considered:
 | Pessimistic `SELECT ... FOR UPDATE` on the product, then check and decrement | Correct, but two round trips per line while holding the lock; the conditional `UPDATE` takes the same row lock for one statement only.                                    |
 | Optimistic `@VersionColumn` check with retry                                 | Under contention for a hot item most attempts conflict and retry, adding latency and load exactly when traffic peaks. The version column is still used for product edits. |
 | Redis counter / Lua reservation in front of Postgres                         | Fast, but two sources of truth for stock that must be reconciled; unnecessary at this scale.                                                                              |
+
+## Security decisions
+
+| Area                 | Decision                                                                                                                                                                                                                                                                                                                       |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Passwords            | bcrypt cost 12; 8 to 72 bytes (longer inputs are rejected, not silently truncated).                                                                                                                                                                                                                                            |
+| Tokens               | Separate secrets for access and refresh tokens. Access JWT (HS256, algorithm pinned) lives 15 min. The refresh token is an opaque random value in an `httpOnly`, `sameSite=strict` cookie scoped to `/auth` (`secure` in production); only its HMAC is stored. Rotation with reuse detection revokes the whole session family. |
+| Login                | Same `401` for unknown email, wrong password and inactive account, with equalised timing; 5 attempts per 15 min per IP + email.                                                                                                                                                                                                |
+| Privilege escalation | Public registration can never create an admin. Roles are changed only by admins, who cannot demote or deactivate themselves. Deactivation revokes all sessions.                                                                                                                                                                |
+| Authorization        | Role checks in middleware (`403`); ownership checks in services (a seller edits only their products, a customer sees only their orders and addresses). Other customers' orders, cart lines and addresses return `404`, so their ids cannot be probed.                                                                          |
+| Input                | Every body, query and path parameter is validated with zod; unknown fields are rejected. Prices, totals, user ids and roles are always derived on the server, never taken from the client. JSON bodies are capped at 10 kb.                                                                                                    |
+| Database             | Parameterised queries only, `synchronize` off (migrations only), CHECK constraints (`stock >= 0`, `price >= 0`, ...) as a second line of defence.                                                                                                                                                                              |
+| HTTP                 | `helmet` headers, CORS allowlist from env, `x-powered-by` off, rate limits with correct client IPs (`TRUST_PROXY`).                                                                                                                                                                                                            |
+| Errors and logs      | Clients never see stack traces or SQL errors. pino redacts `authorization`, cookies, passwords and tokens.                                                                                                                                                                                                                     |
+| Secrets              | Only from env, validated at boot; `.env` is git- and docker-ignored; `.env.example` lists every variable without values. CI uses throwaway service credentials.                                                                                                                                                                |
+| Containers           | Multi-stage image without dev dependencies or sources, running as the non-root `node` user; Redis requires a password and is bound to localhost.                                                                                                                                                                               |
+| Dependencies         | `npm audit --audit-level=high` runs in CI.                                                                                                                                                                                                                                                                                     |
+
+## CI
+
+GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every push to `main` and every pull request, with Postgres 16 and Redis 7 as service containers: lint, typecheck, build, the test suite, the race-condition proof and `npm audit`. A second job builds the Docker image.
 
 ## Data model
 
