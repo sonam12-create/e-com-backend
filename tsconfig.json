@@ -19,7 +19,8 @@
     "resolveJsonModule": true,
     "sourceMap": true,
     "types": ["node", "jest"],
-    "isolatedModules": true
+    "isolatedModules": true,
+    "useDefineForClassFields": false
   },
   "include": ["src/**/*.ts"]
 }
