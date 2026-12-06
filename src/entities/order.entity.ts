@@ -12,6 +12,7 @@ import { BaseModel, MONEY } from './base.entity.js';
 import { ORDER_STATUSES, OrderStatus } from '../shared/constants.js';
 import type { User } from './user.entity.js';
 import type { OrderItem } from './order-item.entity.js';
+import { ShippingAddress } from './shipping-address.embedded.js';
 
 @Entity('orders')
 @Index('IDX_orders_user_id_created_at', ['userId', 'createdAt'])
@@ -30,6 +31,10 @@ export class Order extends BaseModel {
 
   @Column(MONEY)
   totalAmount: string;
+
+  /** Snapshot of the delivery address at checkout (`shipping_*` columns). */
+  @Column(() => ShippingAddress, { prefix: 'shipping' })
+  shippingAddress: ShippingAddress;
 
   @ManyToOne('User', (user: User) => user.orders, { onDelete: 'RESTRICT' })
   @JoinColumn({ name: 'user_id' })

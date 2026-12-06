@@ -9,6 +9,7 @@ import { Cart } from './cart.entity.js';
 import { CartItem } from './cart-item.entity.js';
 import { Order } from './order.entity.js';
 import { OrderItem } from './order-item.entity.js';
+export { ShippingAddress } from './shipping-address.embedded.js';
 
 export {
   User,

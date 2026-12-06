@@ -173,7 +173,20 @@ describe('database schema', () => {
 
   it('keeps the unit price snapshot on order items', async () => {
     const product = await newProduct({ price: '10.00' });
-    const order = await ds.getRepository(Order).save({ userId: seller.id, totalAmount: '20.00' });
+    const order = await ds.getRepository(Order).save({
+      userId: seller.id,
+      totalAmount: '20.00',
+      shippingAddress: {
+        recipientName: 'Seller',
+        phone: null,
+        line1: '1 Main St',
+        line2: null,
+        city: 'Pune',
+        state: null,
+        postalCode: '411001',
+        countryCode: 'IN',
+      },
+    });
     await ds
       .getRepository(OrderItem)
       .save({ orderId: order.id, productId: product.id, quantity: 2, unitPrice: '10.00' });
