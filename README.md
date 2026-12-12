@@ -99,17 +99,18 @@ Validated with zod at boot: the process exits with a list of the invalid variabl
 
 ## Scripts
 
-| Script                                                | Purpose                                                                                        |
-| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `npm run dev`                                         | Dev server with watch mode                                                                     |
-| `npm run build` / `npm start`                         | Compile to `dist/` and run it                                                                  |
-| `npm run lint` / `npm run format`                     | ESLint + Prettier                                                                              |
-| `npm test`                                            | Jest + Supertest (separate `<POSTGRES_DB>_test` database and Redis logical database 1)         |
-| `npm run test:race`                                   | Concurrency proof: 100 parallel buyers for the last 10 units, double submits, idempotency      |
-| `npm run migration:generate -- src/migrations/<Name>` | Generate a migration from entity changes                                                       |
-| `npm run migration:run` / `migration:revert`          | Apply / roll back migrations                                                                   |
-| `npm run seed`                                        | Idempotent seed: admin, seller (+customer role), customer (+2 addresses), categories, products |
-| `npm run migration:run:prod` / `seed:prod`            | Same, from the compiled `dist/` (used inside the Docker image)                                 |
+| Script                                                | Purpose                                                                                                                                                                                                   |
+| ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run dev`                                         | Dev server with watch mode                                                                                                                                                                                |
+| `npm run build` / `npm start`                         | Compile to `dist/` and run it                                                                                                                                                                             |
+| `npm run lint` / `npm run format`                     | ESLint + Prettier                                                                                                                                                                                         |
+| `npm test`                                            | Jest + Supertest (separate `<POSTGRES_DB>_test` database and Redis logical database 1)                                                                                                                    |
+| `npm run test:race`                                   | Concurrency proof: 100 parallel buyers for the last 10 units, double submits, idempotency                                                                                                                 |
+| `npm run migration:generate -- src/migrations/<Name>` | Generate a migration from entity changes                                                                                                                                                                  |
+| `npm run migration:run` / `migration:revert`          | Apply / roll back migrations                                                                                                                                                                              |
+| `npm run seed`                                        | Idempotent seed: admin, seller (+customer role), customer (+2 addresses), categories, products                                                                                                            |
+| `npm run seed:demo`                                   | Development only: 1000 demo users (`*@demo.example.com`, password `DEMO_USER_PASSWORD`) with roles, addresses, products, a year of orders and open carts. `-- --users=N`, `-- --reset`, `-- --reset-only` |
+| `npm run migration:run:prod` / `seed:prod`            | Same, from the compiled `dist/` (used inside the Docker image)                                                                                                                                            |
 
 ## Authentication
 
@@ -148,7 +149,8 @@ Interactive docs (Swagger UI) are served at `/docs`, generated from the same zod
 |            | `PATCH /products/:id`, `DELETE /products/:id` (soft delete, also removed from carts)                           | owning seller or admin                                                        |
 | Cart       | `GET /cart`, `POST /cart/items`, `PATCH/DELETE /cart/items/:id`, `DELETE /cart`                                | customer                                                                      |
 | Orders     | `POST /orders` `{ addressId? }` (checkout)                                                                     | customer                                                                      |
-|            | `GET /orders`, `GET /orders/:id`                                                                               | own orders; sellers see orders containing their products; admins see all      |
+|            | `GET /orders`, `GET /orders/:id`                                                                               | list: own orders (admin: all); one order: also a seller of an item            |
+|            | `GET /orders/selling?status=` (orders containing my products, newest first)                                    | seller                                                                        |
 |            | `PATCH /orders/:id/status` (forward only: pending → paid → shipped → delivered)                                | seller of an item in the order, or admin                                      |
 |            | `POST /orders/:id/cancel` (pending or paid only; restocks)                                                     | order owner or admin                                                          |
 
