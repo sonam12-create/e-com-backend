@@ -19,6 +19,8 @@ export type CheckoutResult =
 export interface OrderListFilter extends PageQuery {
   /** Restrict to one customer's orders; omit for all (admin). */
   userId?: string;
+  /** Restrict to orders with at least one line from this seller's products (incl. deleted ones). */
+  sellerId?: string;
   status?: OrderStatus;
 }
 
@@ -124,6 +126,14 @@ export class OrdersRepository {
       .skip(skipFor(filter))
       .take(filter.limit);
     if (filter.userId) qb.andWhere('order.userId = :userId', { userId: filter.userId });
+    if (filter.sellerId) {
+      // EXISTS keeps one row per order, so pagination and totals stay correct.
+      qb.andWhere(
+        `EXISTS (SELECT 1 FROM order_items si INNER JOIN products sp ON sp.id = si.product_id
+          WHERE si.order_id = "order"."id" AND sp.seller_id = :sellerId)`,
+        { sellerId: filter.sellerId },
+      );
+    }
     if (filter.status) qb.andWhere('order.status = :status', { status: filter.status });
     return qb.getManyAndCount();
   }

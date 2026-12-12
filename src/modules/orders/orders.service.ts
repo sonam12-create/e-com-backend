@@ -143,6 +143,15 @@ export class OrdersService {
     return paginate(rows.map(toOrderDto), total, query);
   }
 
+  /**
+   * Orders a seller has to fulfil: every order with at least one of their products, newest
+   * first, in the same shape as GET /orders/:id (which already shows sellers the whole order).
+   */
+  async listSelling(actor: AuthUser, query: ListOrdersQuery): Promise<Paginated<OrderDto>> {
+    const [rows, total] = await this.orders.list({ ...query, sellerId: actor.id });
+    return paginate(rows.map(toOrderDto), total, query);
+  }
+
   async get(actor: AuthUser, id: string): Promise<OrderDto> {
     return toOrderDto(await this.findVisibleOrThrow(actor, id));
   }

@@ -22,6 +22,13 @@ export function ordersRoutes(
     controller.checkout,
   );
   router.get('/', validate({ query: listOrdersQuery }), controller.list);
+  // Before '/:id'. Orders containing the caller's products (seller fulfilment queue).
+  router.get(
+    '/selling',
+    authorize(RoleName.SELLER),
+    validate({ query: listOrdersQuery }),
+    controller.listSelling,
+  );
   router.get('/:id', validate({ params: idParam }), controller.get);
   router.patch(
     '/:id/status',

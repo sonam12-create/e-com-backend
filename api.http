@@ -150,6 +150,10 @@ Idempotency-Key: checkout-0001-change-me
 GET {{baseUrl}}/orders?page=1&limit=10
 Authorization: Bearer {{token}}
 
+### Orders containing my products (seller)
+GET {{baseUrl}}/orders/selling?status=paid&page=1&limit=10
+Authorization: Bearer {{token}}
+
 ### One order
 GET {{baseUrl}}/orders/{{order.response.body.id}}
 Authorization: Bearer {{token}}

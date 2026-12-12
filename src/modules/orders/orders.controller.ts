@@ -28,6 +28,12 @@ export class OrdersController {
     res.json(await this.ordersService.list(req.user!, req.query as unknown as ListOrdersQuery));
   };
 
+  listSelling = async (req: Request, res: Response): Promise<void> => {
+    res.json(
+      await this.ordersService.listSelling(req.user!, req.query as unknown as ListOrdersQuery),
+    );
+  };
+
   get = async (req: Request, res: Response): Promise<void> => {
     res.json(await this.ordersService.get(req.user!, (req.params as IdParam).id));
   };

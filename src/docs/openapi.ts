@@ -330,6 +330,14 @@ const ops: Operation[] = [
   },
   {
     method: 'get',
+    path: '/orders/selling',
+    tag: 'Orders',
+    summary: 'Orders containing my products, newest first (seller fulfilment queue)',
+    access: 'bearer',
+    query: listOrdersQuery,
+  },
+  {
+    method: 'get',
     path: '/orders/{id}',
     tag: 'Orders',
     summary: 'Get an order (customer, seller of an item, or admin)',
