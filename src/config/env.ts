@@ -38,16 +38,27 @@ const envSchema = z
     POSTGRES_PASSWORD: z.string().min(1),
     POSTGRES_DB: z.string().min(1),
     POSTGRES_TEST_DB: z.string().min(1).optional(),
+    // TLS to Postgres (hosted databases such as Neon require it). Certificates are verified.
+    POSTGRES_SSL: bool.default(false),
+    // Connections per process; keep it small on serverless (many short-lived instances).
+    POSTGRES_POOL_MAX: z.coerce.number().int().min(1).max(50).default(10),
 
     // Separate secrets: a leaked access-token secret must not compromise refresh tokens.
     ACCESS_TOKEN_SECRET: z.string().min(32, 'must be at least 32 characters'),
     REFRESH_TOKEN_SECRET: z.string().min(32, 'must be at least 32 characters'),
     ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().positive().default(900),
     REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().positive().default(7),
+    // Path of the refresh cookie. "/api/auth" when the API is reached through a /api rewrite.
+    REFRESH_COOKIE_PATH: z
+      .string()
+      .regex(/^\/[A-Za-z0-9/_-]*$/, 'must be a path such as /auth')
+      .default('/auth'),
 
     REDIS_HOST: z.string().min(1).default('localhost'),
     REDIS_PORT: z.coerce.number().int().positive().default(6379),
     REDIS_PASSWORD: z.string().min(1).optional(),
+    // TLS to Redis (hosted Redis such as Upstash requires it).
+    REDIS_TLS: bool.default(false),
     REDIS_DB: z.coerce.number().int().min(0).max(15).default(0),
     REDIS_TEST_DB: z.coerce.number().int().min(0).max(15).default(1),
     CACHE_TTL_SECONDS: z.coerce.number().int().min(60).max(300).default(120),

@@ -141,7 +141,7 @@ export function createApp({
   );
   const authController = new AuthController(
     new AuthService(usersRepository, refreshTokenRepository, tokenService),
-    { name: 'refresh_token', path: '/auth', secure: env.isProduction },
+    { name: 'refresh_token', path: env.REFRESH_COOKIE_PATH, secure: env.isProduction },
     tokenService.accessTtlSeconds,
   );
   const usersController = new UsersController(
@@ -162,6 +162,11 @@ export function createApp({
   // ---- Routes
   app.use('/health', healthRoutes(healthController));
   app.use('/docs', docsRoutes());
+  // API responses are per user and change often: no shared (CDN / proxy) or browser caching.
+  app.use((_req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    next();
+  });
   app.use(limiter('global', clientIp));
   app.use(
     '/auth',

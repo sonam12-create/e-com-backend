@@ -16,6 +16,8 @@ export const AppDataSource = new DataSource({
   username: env.POSTGRES_USER,
   password: env.POSTGRES_PASSWORD,
   database: env.dbName,
+  ssl: env.POSTGRES_SSL ? { rejectUnauthorized: true } : false,
+  extra: { max: env.POSTGRES_POOL_MAX },
   synchronize: false,
   logging: false,
   namingStrategy: new SnakeNamingStrategy(),

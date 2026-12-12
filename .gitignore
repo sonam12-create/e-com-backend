@@ -12,3 +12,6 @@ coverage/
 # Markdown: keep only README.md in the repo
 *.md
 !README.md
+
+# Vercel CLI
+.vercel/

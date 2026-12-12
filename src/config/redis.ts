@@ -16,6 +16,8 @@ export function createRedis(): Redis {
     port: env.REDIS_PORT,
     password: env.REDIS_PASSWORD,
     db: env.redisDb,
+    // SNI needs the host name; certificates are verified.
+    tls: env.REDIS_TLS ? { servername: env.REDIS_HOST } : undefined,
     lazyConnect: true,
     enableOfflineQueue: false,
     maxRetriesPerRequest: 1,
