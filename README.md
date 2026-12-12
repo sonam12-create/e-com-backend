@@ -90,6 +90,9 @@ Validated with zod at boot: the process exits with a list of the invalid variabl
 | `REDIS_HOST` / `REDIS_PORT`                           | `localhost` / `6379`     | Compose overrides the host to `redis` for the API container                       |
 | `REDIS_PASSWORD`                                      | required by compose      | Passed to `redis-server --requirepass`                                            |
 | `REDIS_DB` / `REDIS_TEST_DB`                          | `0` / `1`                | Logical databases for the app and the tests                                       |
+| `POSTGRES_SSL` / `POSTGRES_POOL_MAX`                  | `false` / `10`           | TLS to Postgres (hosted databases) and pool size per process (3 on Vercel)        |
+| `REDIS_TLS`                                           | `false`                  | TLS to Redis (Upstash)                                                            |
+| `REFRESH_COOKIE_PATH`                                 | `/auth`                  | `/api/auth` when the frontend proxies the API under `/api`                        |
 | `CACHE_TTL_SECONDS`                                   | `120`                    | 60 to 300; a random jitter of up to 10 % is added                                 |
 | `RATE_LIMIT_ENABLED`                                  | `true`                   | Turn the rate limiter off (the tests do)                                          |
 | `ACCESS_TOKEN_SECRET` / `REFRESH_TOKEN_SECRET`        | required                 | At least 32 characters each, and different from each other                        |
@@ -242,6 +245,56 @@ Alternatives considered:
 ## CI
 
 GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every push to `main` and every pull request, with Postgres 16 and Redis 7 as service containers: lint, typecheck, build, the test suite, the race-condition proof and `npm audit`. A second job builds the Docker image.
+
+## Deploy to Vercel (free)
+
+The API runs as one Vercel Function ([api/index.js](api/index.js) re-exports the `tsc`-compiled
+[src/vercel.ts](src/vercel.ts), which opens the database pool and Redis once per instance).
+[vercel.json](vercel.json) forces the "Other" preset (Vercel's Express preset would compile the
+TypeScript itself, without decorator metadata) and rewrites every path to that function.
+Postgres and Redis come from free hosted plans: **Neon** (Postgres) and **Upstash** (Redis).
+Vercel's Hobby plan is free for personal, non-commercial projects.
+
+The frontend reaches the API through its own `/api` rewrite, so the browser sees one origin: the
+`SameSite=Strict` refresh cookie keeps working (cross-site cookies are blocked by Safari and
+Brave), and no CORS is needed. That is why `REFRESH_COOKIE_PATH` is `/api/auth` there.
+
+1. **Neon** (neon.tech, free plan): create a project. From _Connect_, note the host of the
+   **pooled** connection (`...-pooler...neon.tech`), the **direct** host, the user, password and
+   database (`neondb`).
+2. **Upstash** (upstash.com, free plan): create a Redis database (TLS on). Note the endpoint, port
+   `6379` and the password.
+3. **Schema and seed**, from this folder on your machine, against the direct host (values set in
+   the shell win over `.env`; pick new seed passwords, not the local ones):
+
+   ```powershell
+   $env:POSTGRES_HOST='<direct host>'; $env:POSTGRES_USER='<user>'; $env:POSTGRES_PASSWORD='<password>'; $env:POSTGRES_DB='neondb'; $env:POSTGRES_SSL='true'
+   npm run migration:run
+   $env:SEED_ADMIN_PASSWORD='<new>'; $env:SEED_SELLER_PASSWORD='<new>'; $env:SEED_CUSTOMER_PASSWORD='<new>'
+   npm run seed
+   ```
+
+4. **Vercel**: _Add New → Project_, import this repository, name it (for example `bazario-api`;
+   the URL becomes `https://bazario-api.vercel.app`). Leave the build settings: `vercel.json` sets
+   them. Add these environment variables, then deploy:
+
+   | Variable                                              | Value                                                      |
+   | ----------------------------------------------------- | ---------------------------------------------------------- |
+   | `NODE_ENV`                                            | `production`                                               |
+   | `POSTGRES_HOST`                                       | Neon **pooled** host                                       |
+   | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | from Neon                                                  |
+   | `POSTGRES_SSL` / `POSTGRES_POOL_MAX`                  | `true` / `3`                                               |
+   | `REDIS_HOST` / `REDIS_PORT` / `REDIS_PASSWORD`        | from Upstash (`6379`)                                      |
+   | `REDIS_TLS`                                           | `true`                                                     |
+   | `ACCESS_TOKEN_SECRET` / `REFRESH_TOKEN_SECRET`        | two **new** random values (see `.env.example`)             |
+   | `REFRESH_COOKIE_PATH`                                 | `/api/auth`                                                |
+   | `CORS_ORIGINS`                                        | the frontend URL, for example `https://bazario.vercel.app` |
+   | `TRUST_PROXY`                                         | `true` (Vercel overwrites `X-Forwarded-For`)               |
+
+5. Check `https://<api>.vercel.app/health` → `{"status":"ok", ...}` and `/docs`.
+
+`npm run seed:demo` refuses `NODE_ENV=production`; for demo data on Neon run it locally with the
+Neon variables above (it adds 1000 users, which fits Neon's free storage).
 
 ## Data model
 
