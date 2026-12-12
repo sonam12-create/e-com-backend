@@ -140,6 +140,80 @@ describe('orders', () => {
     });
   });
 
+  describe('GET /orders/selling', () => {
+    it("lists orders containing the seller's products, newest first, with status filter and paging", async () => {
+      const { seller, customer, checkout } = await scenario();
+      const first = (await checkout()).body;
+
+      // A second order mixing this seller's mug with another seller's product.
+      const other = await make.user([RoleName.SELLER]);
+      const lamp = await make.product(other.id, { name: 'Lamp', price: '5.00' });
+      for (const productId of [first.items[0].productId, lamp.id]) {
+        await request(app)
+          .post('/cart/items')
+          .set('Authorization', customer.auth)
+          .send({ productId, quantity: 1 });
+      }
+      const second = (await checkout()).body;
+      await request(app)
+        .patch(`/orders/${second.id}/status`)
+        .set('Authorization', seller.auth)
+        .send({ status: 'paid' });
+
+      // An order with only the other seller's product: not this seller's business.
+      await request(app)
+        .post('/cart/items')
+        .set('Authorization', customer.auth)
+        .send({ productId: lamp.id, quantity: 1 });
+      const third = (await checkout()).body;
+
+      const mine = await request(app).get('/orders/selling').set('Authorization', seller.auth);
+      expect(mine.status).toBe(200);
+      expect(mine.body.meta).toEqual({ page: 1, limit: 20, total: 2 });
+      expect(mine.body.data.map((o: { id: string }) => o.id)).toEqual([second.id, first.id]);
+      // Same shape as GET /orders/:id, all lines included.
+      expect(mine.body.data[0].items).toHaveLength(2);
+
+      const paid = await request(app)
+        .get('/orders/selling?status=paid')
+        .set('Authorization', seller.auth);
+      expect(paid.body.data.map((o: { id: string }) => o.id)).toEqual([second.id]);
+
+      const page2 = await request(app)
+        .get('/orders/selling?limit=1&page=2')
+        .set('Authorization', seller.auth);
+      expect(page2.body.meta).toEqual({ page: 2, limit: 1, total: 2 });
+      expect(page2.body.data.map((o: { id: string }) => o.id)).toEqual([first.id]);
+
+      const theirs = await request(app).get('/orders/selling').set('Authorization', other.auth);
+      expect(theirs.body.data.map((o: { id: string }) => o.id).sort()).toEqual(
+        [second.id, third.id].sort(),
+      );
+    });
+
+    it('keeps orders of deleted products and is for sellers only', async () => {
+      const { seller, customer, mug, checkout } = await scenario();
+      const order = (await checkout()).body;
+      await ds.getRepository(Product).softDelete(mug.id);
+      await ds.getRepository(Product).softDelete({ sellerId: seller.id });
+
+      const mine = await request(app).get('/orders/selling').set('Authorization', seller.auth);
+      expect(mine.body.data.map((o: { id: string }) => o.id)).toEqual([order.id]);
+
+      const admin = await make.user([RoleName.ADMIN]);
+      for (const auth of [customer.auth, admin.auth]) {
+        expect((await request(app).get('/orders/selling').set('Authorization', auth)).status).toBe(
+          403,
+        );
+      }
+      expect((await request(app).get('/orders/selling')).status).toBe(401);
+      expect(
+        (await request(app).get('/orders/selling?status=lost').set('Authorization', seller.auth))
+          .status,
+      ).toBe(400);
+    });
+  });
+
   describe('PATCH /orders/:id/status', () => {
     it('lets the selling seller move the order forward only', async () => {
       const { seller, checkout } = await scenario();
