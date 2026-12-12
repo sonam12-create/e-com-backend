@@ -8,3 +8,6 @@ process.env.REFRESH_TOKEN_SECRET = 'test-refresh-secret-0123456789-abcdefghijklm
 
 // Rate limits are off by default; tests/rate-limit.test.ts enables them explicitly.
 process.env.RATE_LIMIT_ENABLED = 'false';
+
+// A fixed browser origin for the CORS tests (CI has no .env).
+process.env.CORS_ORIGINS = 'http://localhost:5173';

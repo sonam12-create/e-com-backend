@@ -90,6 +90,14 @@ export function createApp({
     cors({
       origin: (origin, cb) => cb(null, !origin || env.CORS_ORIGINS.includes(origin)),
       credentials: true,
+      // Browsers hide non-safelisted response headers from cross-origin JS unless exposed.
+      exposedHeaders: [
+        'Retry-After',
+        'X-RateLimit-Limit',
+        'X-RateLimit-Remaining',
+        'X-RateLimit-Reset',
+        'Idempotent-Replayed',
+      ],
     }),
   );
   app.use(express.json({ limit: '10kb' }));
